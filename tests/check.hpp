@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <string>
 
 namespace farmtest {
 
@@ -23,6 +24,16 @@ inline void fail(const char* what, const char* file, int line) {
     do {                                                                  \
         ++farmtest::checks;                                               \
         if (!(cond)) farmtest::fail(#cond, __FILE__, __LINE__);           \
+    } while (0)
+
+// CHECK inside a loop over crops or strategies: a failure says which one it was (`who` is a std::string).
+#define CHECK_WHO(cond, who)                                              \
+    do {                                                                  \
+        ++farmtest::checks;                                               \
+        if (!(cond)) {                                                    \
+            farmtest::fail(#cond, __FILE__, __LINE__);                    \
+            std::printf("     for: %s\n", std::string(who).c_str());      \
+        }                                                                 \
     } while (0)
 
 #define CHECK_NEAR(actual, expected, tol)                                                                    \

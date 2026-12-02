@@ -69,6 +69,7 @@ public:
     Dictionary get_plant(int bed, int slot) const;
 
     Array get_species_list() const;
+    static Array get_group_list();
     Dictionary get_status() const;
 
     void set_setting(const String &key, const Variant &value);
@@ -86,6 +87,7 @@ public:
     void colony_finish_established();
     static Dictionary get_expansion_rules();
     static Dictionary get_difficulty_rules(int difficulty);
+    static Dictionary get_diet_rules();
 
     void advance_hours(double hours);
     void set_time_scale(double hours_per_second);

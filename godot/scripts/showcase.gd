@@ -1,6 +1,7 @@
 extends Node3D
-## A development showcase: every crop at every stage, plus the props, on one table. Open it in the editor to
-## look at the procedural art, or capture it with tests/shot.gd. Nothing here is gameplay.
+## A development showcase: the first four crops at every stage, plus the props, on one table. Open it in the editor to
+## look at the procedural art, or capture it with tests/shot.gd. Nothing here is gameplay. (Every crop of the table, group by
+## group, is drawn by tests/shot_crops.gd.)
 
 const SPECIES := ["lettuce", "radish", "tomato", "potato"]
 const SPACING := 0.30

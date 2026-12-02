@@ -25,6 +25,8 @@ const char *kind_name(Kind k) {
         case Kind::Root: return "root";
         case Kind::Tuber: return "tuber";
         case Kind::Fruiting: return "fruiting";
+        case Kind::Stalk: return "stalk";
+        case Kind::Legume: return "legume";
     }
     return "leafy";
 }
@@ -79,8 +81,10 @@ void FarmBay::_bind_methods() {
     ClassDB::bind_method(D_METHOD("colony_add_unit"), &FarmBay::colony_add_unit);
     ClassDB::bind_method(D_METHOD("set_colony_growth", "on"), &FarmBay::set_colony_growth);
     ClassDB::bind_method(D_METHOD("colony_finish_established"), &FarmBay::colony_finish_established);
+    ClassDB::bind_static_method("FarmBay", D_METHOD("get_group_list"), &FarmBay::get_group_list);
     ClassDB::bind_static_method("FarmBay", D_METHOD("get_expansion_rules"), &FarmBay::get_expansion_rules);
     ClassDB::bind_static_method("FarmBay", D_METHOD("get_difficulty_rules", "difficulty"), &FarmBay::get_difficulty_rules);
+    ClassDB::bind_static_method("FarmBay", D_METHOD("get_diet_rules"), &FarmBay::get_diet_rules);
     ClassDB::bind_method(D_METHOD("advance_hours", "hours"), &FarmBay::advance_hours);
     ClassDB::bind_method(D_METHOD("set_time_scale", "hours_per_second"), &FarmBay::set_time_scale);
     ClassDB::bind_method(D_METHOD("get_time_scale"), &FarmBay::get_time_scale);
@@ -242,6 +246,7 @@ Array FarmBay::get_species_list() const {
         d["key"] = to_godot(s.key);
         d["name"] = to_godot(s.name);
         d["kind"] = kind_name(s.kind);
+        d["group"] = to_godot(aevoria::farm::group_info(s.group).key);
         d["days_to_mature"] = s.days_to_mature;
         d["ppfd_opt"] = s.ppfd_opt;
         d["ppfd_max"] = s.ppfd_max;
@@ -254,6 +259,20 @@ Array FarmBay::get_species_list() const {
         d["flower_start"] = s.flower_start;
         d["fruit_start"] = s.fruit_start;
         d["kcal_per_kg"] = s.kcal_per_kg;
+        d["protein_g_per_kg"] = s.protein_g_per_kg;
+        out.push_back(d);
+    }
+    return out;
+}
+
+// The groups a menu sorts the crops into, in order: [{key, name, label}], and each crop's "group" is one of the keys.
+Array FarmBay::get_group_list() {
+    Array out;
+    for (const aevoria::farm::GroupInfo &g : aevoria::farm::kGroups) {
+        Dictionary d;
+        d["key"] = to_godot(g.key);
+        d["name"] = to_godot(g.name);
+        d["label"] = to_godot(g.label);
         out.push_back(d);
     }
     return out;
@@ -394,6 +413,22 @@ Dictionary FarmBay::get_expansion_rules() {
     return d;
 }
 
+// The design values of the diet score (core/colony.hpp), so a screen can say what is asked of the farm without repeating the numbers.
+Dictionary FarmBay::get_diet_rules() {
+    Dictionary d;
+    d["balance_bonus"] = aevoria::farm::kDietBalanceBonus;
+    d["protein_bonus"] = aevoria::farm::kDietProteinBonus;
+    d["protein_floor"] = aevoria::farm::kProteinFloorG;
+    d["protein_target"] = aevoria::farm::kProteinTargetG;
+    d["protein_min_kcal_per_kg"] = aevoria::farm::kProteinMinKcalPerKg;
+    d["variety_max_crops"] = aevoria::farm::kMaxVarietyCrops;
+    d["points_per_crop"] = aevoria::farm::kPointsPerCrop;
+    Dictionary share;                                  // the share of the energy grown that each food group is asked for, keyed like get_group_list()
+    for (size_t g = 0; g < aevoria::farm::kGroups.size(); ++g) share[to_godot(aevoria::farm::kGroups[g].key)] = aevoria::farm::kGroupShare[g];
+    d["group_share"] = share;
+    return d;
+}
+
 Dictionary FarmBay::get_difficulty_rules(int difficulty) {
     const aevoria::farm::ColonyRules &r = aevoria::farm::colony_rules(difficulty_from(difficulty));
     Dictionary d;
@@ -447,11 +482,28 @@ Dictionary FarmBay::get_colony() const {
     d["eaten_kcal"] = c.eaten_kcal();
     d["crops_grown"] = c.crops_grown();
     d["plants_lost"] = c.plants_lost();
+    // the diet: what the farm has grown, as a menu (core/colony.hpp). Per food group, keyed like get_group_list(): its share of the
+    // energy grown, and how much of the share it is asked for that it makes (0 to 1).
+    Dictionary shares;
+    Dictionary credits;
+    for (size_t g = 0; g < aevoria::farm::kGroups.size(); ++g) {
+        const aevoria::farm::Group group = static_cast<aevoria::farm::Group>(g);
+        shares[to_godot(aevoria::farm::kGroups[g].key)] = c.group_share(group);
+        credits[to_godot(aevoria::farm::kGroups[g].key)] = c.group_credit(group);
+    }
+    d["diet_shares"] = shares;
+    d["diet_credits"] = credits;
+    d["groups_met"] = c.groups_met();
+    d["plate_credit"] = c.plate_credit();
+    d["protein_per_1000_kcal"] = c.protein_per_1000_kcal();
+    d["protein_credit"] = c.protein_credit();
     const aevoria::farm::ScoreBreakdown b = c.score();
     Dictionary parts;
     parts["days"] = b.days;
     parts["food"] = b.food;
     parts["variety"] = b.variety;
+    parts["balance"] = b.balance;
+    parts["protein"] = b.protein;
     parts["reserve"] = b.reserve;
     parts["lost"] = b.lost;
     parts["hunger"] = b.hunger;

@@ -6,10 +6,12 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "bay.hpp"
 #include "check.hpp"
+#include "greenhouses.hpp"
 
 using namespace aevoria::farm;
 
@@ -17,7 +19,17 @@ namespace {
 
 constexpr int kLettuce = 0;
 constexpr int kRadish = 1;
+constexpr int kTomato = 2;
 constexpr int kPotato = 3;
+// the crops added later (species.hpp): the ones the tests below single out
+constexpr int kLentil = 4;
+constexpr int kSoybean = 7;
+constexpr int kWheat = 8;
+constexpr int kRice = 9;
+constexpr int kPea = 14;
+constexpr int kSweetPotato = 16;
+constexpr int kBeet = 19;
+constexpr int kKale = 27;
 
 // Run a colony for `hours`, an hour at a time as the bay does; returns the outcome if it was decided on the way.
 Outcome run(Colony& c, double hours) {
@@ -29,19 +41,35 @@ Outcome run(Colony& c, double hours) {
     return decided;
 }
 
-// What a strategy sows in a bed on a colony day (-1: leave the bed empty).
+// What a strategy sows in a bed on a colony day (-1: leave the bed empty), or, when it sows a bed with more than one crop, in a slot.
 using Sow = std::function<int(int bed, int day)>;
+using SlotSow = std::function<int(int bed, int slot, int day)>;
 
 struct Played {
     Outcome outcome = Outcome::Running;
     double day = 0.0;
     long score = 0;
     int survivors = 0;
+    ScoreBreakdown parts;        // the score by its parts
+    int groups = 0;              // the food groups that made their share of what the farm grew
+    double protein = 0.0;        // the protein that counts, in grams per 1,000 kcal grown
 };
+
+Played played(const Colony& c) {
+    Played out;
+    out.outcome = c.outcome();
+    out.day = c.day();
+    out.parts = c.score();
+    out.score = out.parts.total;
+    out.survivors = c.survivors();
+    out.groups = c.groups_met();
+    out.protein = c.protein_per_1000_kcal();
+    return out;
+}
 
 // Four beds of eight slots like the game's, the LEDs at the most the power budget allows (480 W: 0.75 of 160 W a bed), automatic
 // irrigation, and a daily routine: feed a bed that is low, harvest what is ready, clear what has died, sow what the strategy says.
-Played play(const Sow& sow, Difficulty d, std::uint64_t seed = 7) {
+Played play(const SlotSow& sow, Difficulty d, std::uint64_t seed = 7) {
     Bay bay(seed);
     for (int i = 0; i < 4; ++i) {
         bay.add_bed(2, 4, 0.72);
@@ -60,19 +88,19 @@ Played play(const Sow& sow, Difficulty d, std::uint64_t seed = 7) {
                 if (p.stage == Stage::Ready || p.stage == Stage::Overripe) bay.harvest(bi, slot);
                 if (p.stage == Stage::Dead) bay.remove(bi, slot);
                 if (bay.plant_at(bi, slot).species < 0) {
-                    const int crop = sow(bi, day);
+                    const int crop = sow(bi, slot, day);
                     if (crop >= 0) bay.plant(bi, slot, crop);
                 }
             }
         }
         bay.advance(24.0);
     }
-    Played out;
-    out.outcome = bay.colony.outcome();
-    out.day = bay.colony.day();
-    out.score = bay.colony.score().total;
-    out.survivors = bay.colony.survivors();
-    return out;
+    return played(bay.colony);
+}
+
+// The same, with one crop to a bed.
+Played play(const Sow& sow, Difficulty d, std::uint64_t seed = 7) {
+    return play(SlotSow([&sow](int bed, int, int day) { return sow(bed, day); }), d, seed);
 }
 
 // The same strategies with growth ON, over several greenhouses: the daily routine of play() in every bay, and, if `build`, a new greenhouse
@@ -133,6 +161,42 @@ Grown play_grown(const Sow& sow, Difficulty d, bool build, std::uint64_t seed = 
     out.population = first.colony.population();
     return out;
 }
+
+// The same daily routine in the Mars dome (greenhouses.hpp): the sun, the cool swing, the LEDs on solar power, and the dust storms,
+// with the dome's own colony tuning. Four beds of eight, no growth, as play() has them.
+Played play_dome(const Sow& sow, Difficulty d, std::uint64_t seed = 7) {
+    Bay bay(seed);
+    greenhouse::make_dome(bay);
+    const int level = static_cast<int>(d);
+    bay.start_colony(d, greenhouse::kDomeDemand[level], greenhouse::kDomeReserve[level]);
+    bay.colony.set_growth(false);
+    greenhouse::Storms storms(42);
+    int day = 0;
+    while (bay.colony.running() && day < 500) {
+        ++day;
+        for (int bi = 0; bi < 4; ++bi) {
+            if (bay.bed(bi).nutrient < 0.5 && bay.nutrient_stock > 0.0) bay.feed(bi, 3.0);
+            for (int slot = 0; slot < 8; ++slot) {
+                const Plant& p = bay.plant_at(bi, slot);
+                if (p.stage == Stage::Ready || p.stage == Stage::Overripe) bay.harvest(bi, slot);
+                if (p.stage == Stage::Dead) bay.remove(bi, slot);
+                if (bay.plant_at(bi, slot).species < 0) {
+                    const int crop = sow(bi, day);
+                    if (crop >= 0) bay.plant(bi, slot, crop);
+                }
+            }
+        }
+        for (int h = 0; h < 24; ++h) storms.hour(bay, day);
+        bay.take_events();
+    }
+    return played(bay.colony);
+}
+
+// Strategies by crop id: every bed the crop; a bed of lettuce (or two, or one of potato) and the rest the crop.
+Sow all_of(int id) { return [id](int, int) { return id; }; }
+Sow lettuce_and(int id) { return [id](int bed, int) { return bed == 0 ? kLettuce : id; }; }
+Sow two_lettuce_and(int id) { return [id](int bed, int) { return bed < 2 ? kLettuce : id; }; }
+Sow potato_and(int id) { return [id](int bed, int) { return bed == 0 ? kPotato : id; }; }
 
 const Sow kNothing = [](int, int) { return -1; };
 const Sow kAllLettuce = [](int, int) { return kLettuce; };
@@ -289,7 +353,9 @@ void runColonyTests() {
     {
         // Easy, two kilos of lettuce (300 kcal) and ten days:
         //   days 3 x 10 = 30, food 0.5 x 300 = 150, variety 150 x 1 crop, reserve: (2400 + 300 - 240) = 2460 kcal is 102.5 days,
-        //   counted to the 60-day cap = 600, nothing lost, no hunger, no bonus; x1.0 = 930
+        //   counted to the 60-day cap = 600, nothing lost, no hunger, no bonus; and the diet: lettuce is one of the five food groups
+        //   and far over its share, so the groups' average is 1/5 and the balance is 0.30 x 150 x 0.2 = 9; no protein counts (lettuce is
+        //   a watery food); x1.0 = 939
         Colony c;
         c.start(Difficulty::Easy);
         c.add_harvest(kLettuce, 2.0);
@@ -298,24 +364,27 @@ void runColonyTests() {
         CHECK_NEAR(b.days, 30.0, 1e-9);
         CHECK_NEAR(b.food, 150.0, 1e-9);
         CHECK_NEAR(b.variety, 150.0, 1e-9);
+        CHECK_NEAR(b.balance, 9.0, 1e-9);
+        CHECK_NEAR(b.protein, 0.0, 0.0);
         CHECK_NEAR(b.reserve, 600.0, 1e-9);
         CHECK_NEAR(b.lost, 0.0, 0.0);
         CHECK_NEAR(b.hunger, 0.0, 0.0);
         CHECK_NEAR(b.bonus, 0.0, 0.0);
         CHECK_NEAR(b.multiplier, 1.0, 0.0);
-        CHECK(b.total == 930);
+        CHECK(b.total == 939);
         c.note_plant_lost();
         c.note_plant_lost();                               // two plants lost: 2 x 40 = 80 off
-        CHECK(c.score().total == 850);
+        CHECK(c.score().total == 859);
         CHECK(c.plants_lost() == 2);
 
         // Difficult, a kilo of radish (160 kcal) and five days:
-        //   days 15, food 80, variety 150, reserve (95 x 66 + 160 - 5 x 66 = 6100 kcal, 92.4 days, capped) 600; x2.0 = 1690
+        //   days 15, food 80, variety 150, balance 0.30 x 80 x 0.2 = 4.8, reserve (95 x 66 + 160 - 5 x 66 = 6100 kcal, 92.4 days, capped)
+        //   600; (15 + 80 + 150 + 4.8 + 600) x 2.0 = 1699.6, which is 1700
         Colony h;
         h.start(Difficulty::Difficult);
         h.add_harvest(kRadish, 1.0);
         run(h, 5.0 * 24.0);
-        CHECK(h.score().total == 1690);
+        CHECK(h.score().total == 1700);
 
         // a failed run never scores below zero, and a hungry colony loses points
         Colony n;
@@ -323,6 +392,130 @@ void runColonyTests() {
         run(n, 400.0 * 24.0);
         CHECK(n.score().total >= 0);
         CHECK_NEAR(n.score().hunger, 25.0 * 14.0, 1e-6);   // fourteen hungry days
+    }
+
+    // ---- the diet: what the farm grew, as a menu, and the bonus on the food points for a good one --------------------------
+    {
+        // A kilo of potato (770 kcal, 20.5 g of protein), a kilo of wheat (3,290 kcal, 154 g), half a kilo of lentils (1,760 kcal, 123.15 g)
+        // and five kilos of lettuce (750 kcal, 68 g of protein that does not count: lettuce is a watery food): 6,570 kcal, and 297.65 g
+        // of protein, which is 45.3 g per 1,000 kcal.
+        Colony c;
+        c.start(Difficulty::Easy);
+        c.add_harvest(kPotato, 1.0);
+        c.add_harvest(kWheat, 1.0);
+        c.add_harvest(kLentil, 0.5);
+        c.add_harvest(kLettuce, 5.0);
+        CHECK_NEAR(c.harvested_kcal(), 6570.0, 1e-9);
+        CHECK_NEAR(c.group_kcal(Group::Roots), 770.0, 1e-9);
+        CHECK_NEAR(c.group_kcal(Group::Grains), 3290.0, 1e-9);
+        CHECK_NEAR(c.group_kcal(Group::Legumes), 1760.0, 1e-9);
+        CHECK_NEAR(c.group_kcal(Group::Greens), 750.0, 1e-9);
+        CHECK_NEAR(c.group_kcal(Group::Fruits), 0.0, 0.0);
+        CHECK_NEAR(c.group_share(Group::Grains), 3290.0 / 6570.0, 1e-12);
+        // the four are over their shares (roots 11.7% where 10% is asked, grains 50% of 20%, legumes 27% of 10%, greens 11% of 5%): the
+        // fruit and vegetables are missing, so four groups of five make their share
+        CHECK_NEAR(c.group_credit(Group::Roots), 1.0, 0.0);
+        CHECK_NEAR(c.group_credit(Group::Grains), 1.0, 0.0);
+        CHECK_NEAR(c.group_credit(Group::Legumes), 1.0, 0.0);
+        CHECK_NEAR(c.group_credit(Group::Greens), 1.0, 0.0);
+        CHECK_NEAR(c.group_credit(Group::Fruits), 0.0, 0.0);
+        CHECK(c.groups_met() == 4);
+        CHECK_NEAR(c.plate_credit(), 0.8, 1e-12);
+        CHECK_NEAR(c.protein_g(), 297.65, 1e-9);
+        CHECK_NEAR(c.protein_per_1000_kcal(), 297.65 / 6.570, 1e-9);
+        CHECK_NEAR(c.protein_credit(), 1.0, 0.0);                    // 45 g is over the 30 g that is asked
+        // food 0.5 x 6,570 = 3,285; balance 0.30 x 3,285 x 0.8 = 788.4; protein 0.10 x 3,285 = 328.5; the four crops are worth 600 as
+        // variety and the reserve (2,400 + 6,570 kcal is 373 days) is over its cap of 600: 3,285 + 600 + 788.4 + 328.5 + 600 = 5,601.9
+        const ScoreBreakdown b = c.score();
+        CHECK_NEAR(b.food, 3285.0, 1e-9);
+        CHECK_NEAR(b.balance, 788.4, 1e-9);
+        CHECK_NEAR(b.protein, 328.5, 1e-9);
+        CHECK(b.total == 5602);
+
+        // the difficulty multiplies the diet like everything else: the same harvest on Difficult (a reserve of 95 days is 6,270 kcal, so
+        // (6,270 + 6,570) / 66 is 194 days, over the cap) is worth (3,285 + 600 + 788.4 + 328.5 + 600) x 2 = 11,203.8
+        Colony h;
+        h.start(Difficulty::Difficult);
+        h.add_harvest(kPotato, 1.0);
+        h.add_harvest(kWheat, 1.0);
+        h.add_harvest(kLentil, 0.5);
+        h.add_harvest(kLettuce, 5.0);
+        CHECK_NEAR(h.score().balance, 788.4, 1e-9);                  // (the parts are before the multiplier)
+        CHECK(h.score().total == 11204);
+
+        // A little short of one group's share counts in proportion: three kilos of potato (2,310 kcal, 61.5 g) and 20 g of lentils
+        // (70.4 kcal, 4.926 g) is 2.96% legumes where 10% is asked, which is 0.2957 of the group; roots are far over their share
+        Colony d;
+        d.start(Difficulty::Easy);
+        d.add_harvest(kPotato, 3.0);
+        d.add_harvest(kLentil, 0.02);
+        const double kcal = 2310.0 + 70.4;
+        CHECK_NEAR(d.group_share(Group::Legumes), 70.4 / kcal, 1e-12);
+        CHECK_NEAR(d.group_credit(Group::Legumes), (70.4 / kcal) / 0.10, 1e-12);
+        CHECK(d.groups_met() == 1);
+        CHECK_NEAR(d.plate_credit(), (1.0 + (70.4 / kcal) / 0.10) / 5.0, 1e-12);
+        CHECK_NEAR(d.protein_per_1000_kcal(), (61.5 + 4.926) / kcal * 1000.0, 1e-9);                      // 27.9 g
+        CHECK_NEAR(d.protein_credit(), ((61.5 + 4.926) / kcal * 1000.0 - kProteinFloorG) / (kProteinTargetG - kProteinFloorG), 1e-9);   // 0.86
+        CHECK(d.protein_credit() > 0.8 && d.protein_credit() < 0.9);
+
+        // a farm of salad is no source of protein: the greens' protein does not count, whatever lettuce holds for its energy
+        Colony l;
+        l.start(Difficulty::Easy);
+        l.add_harvest(kLettuce, 10.0);
+        CHECK(l.groups_met() == 1 && l.group_credit(Group::Greens) == 1.0);
+        CHECK_NEAR(l.protein_g(), 0.0, 0.0);
+        CHECK_NEAR(l.protein_per_1000_kcal(), 0.0, 0.0);
+        CHECK_NEAR(l.score().protein, 0.0, 0.0);
+        CHECK_NEAR(l.score().balance, 0.30 * l.score().food * 0.2, 1e-9);
+
+        // only the crops that carry energy (0.6 kcal per gram or more) count for protein: the potato and the sweet potato, and every
+        // grain, pulse and seed, which is 15 crops; the greens, the fruit, and the radish, carrot, beet and onion do not
+        int counted = 0;
+        for (const Species& s : kSpecies) {
+            const bool carries = s.group == Group::Grains || s.group == Group::Legumes || s.key == "potato" || s.key == "sweet_potato";
+            CHECK_WHO(Colony::counts_for_protein(s) == carries, std::string(s.key));
+            if (carries) ++counted;
+        }
+        CHECK(counted == 15);
+        Colony p;
+        p.start(Difficulty::Easy);
+        p.add_harvest(kPea, 1.0);                                    // peas, fresh: 810 kcal and 54.2 g of protein a kilo
+        p.add_harvest(kSweetPotato, 1.0);                            // 860 kcal and 15.7 g
+        CHECK_NEAR(p.protein_g(), 54.2 + 15.7, 1e-9);
+
+        // nothing grown is nothing earned: before a colony starts, for a crop that is not one, for a harvest that is not one, and
+        // once the colony is over; and a new colony starts again from nothing
+        Colony e;
+        e.add_harvest(kPotato, 1.0);
+        CHECK(e.groups_met() == 0 && e.score().balance == 0.0 && e.score().protein == 0.0);
+        e.start(Difficulty::Easy);
+        CHECK(e.groups_met() == 0 && e.plate_credit() == 0.0 && e.protein_credit() == 0.0 && e.group_share(Group::Roots) == 0.0);
+        e.add_harvest(99, 1.0);
+        e.add_harvest(kPotato, -1.0);
+        e.add_harvest(kPotato, 0.0);
+        CHECK_NEAR(e.protein_g(), 0.0, 0.0);
+        CHECK_NEAR(e.group_kcal(Group::Roots), 0.0, 0.0);
+        CHECK(e.score().balance == 0.0 && e.score().protein == 0.0);
+        run(e, 400.0 * 24.0);                                        // it fails: nothing can be grown any more
+        CHECK(!e.running());
+        e.add_harvest(kWheat, 1.0);
+        CHECK_NEAR(e.group_kcal(Group::Grains), 0.0, 0.0);
+        c.start(Difficulty::Easy);
+        CHECK(c.groups_met() == 0 && c.protein_g() == 0.0 && c.score().balance == 0.0 && c.score().protein == 0.0);
+
+        // the design values themselves: the plate asks for half the energy and leaves the rest free, the bonus is at most 40% of the food
+        // points, and the protein of a diet of starch (rice, sweet potato) is above the floor but well short of the target, and wheat's over it
+        double plate = 0.0;
+        for (const double share : kGroupShare) {
+            CHECK(share > 0.0 && share < 0.5);
+            plate += share;
+        }
+        CHECK_NEAR(plate, 0.5, 1e-12);
+        CHECK_NEAR(kDietBalanceBonus + kDietProteinBonus, 0.40, 1e-12);
+        CHECK(kProteinFloorG < kProteinTargetG);
+        CHECK(1000.0 * find_species("rice")->protein_g_per_kg / find_species("rice")->kcal_per_kg > kProteinFloorG);
+        CHECK(1000.0 * find_species("sweet_potato")->protein_g_per_kg / find_species("sweet_potato")->kcal_per_kg > kProteinFloorG);
+        CHECK(1000.0 * find_species("wheat")->protein_g_per_kg / find_species("wheat")->kcal_per_kg > kProteinTargetG);
     }
 
     // ---- inside the bay: harvests feed the colony, deaths cost points, the outcome is an event --------
@@ -769,5 +962,106 @@ void runColonyTests() {
         // the colonies that are fed and have the room do grow: the Difficult one nearly threefold
         CHECK(play_grown(kLettuce1Potato3, Difficulty::Difficult, true).population >= 24);
         CHECK(play_grown(kAllLettuce, Difficulty::Intermediate, true).population >= 12);
+    }
+
+    // ---- the crops added after the first four: more ways to feed a colony, and the same hard level ---------------------
+    // Twenty-five crops were added (species.hpp). They give a colony more to choose from; they must not make the hard level easy, or the
+    // potato (and the lettuce that bridges the weeks before it) would have no reason to be there. These pin what the strategies do.
+    {
+        const int n = static_cast<int>(kSpecies.size());
+
+        // the variety points count the first eight different crops: a market garden of twenty-nine is not worth more than a farm of eight,
+        // and the first four crops are worth what they were
+        Colony v;
+        v.start(Difficulty::Easy);
+        for (int id = 0; id < 4; ++id) v.add_harvest(id, 0.01);
+        CHECK_NEAR(v.score().variety, 600.0, 1e-9);
+        for (int id = 4; id < 8; ++id) v.add_harvest(id, 0.01);
+        CHECK_NEAR(v.score().variety, 1200.0, 1e-9);
+        for (int id = 8; id < n; ++id) v.add_harvest(id, 0.01);
+        CHECK(v.crops_grown() == n);
+        CHECK_NEAR(v.score().variety, kPointsPerCrop * kMaxVarietyCrops, 1e-9);
+
+        // the station, Difficult: no new crop wins it, alone or beside a bed of lettuce, two beds of lettuce, or a bed of potato
+        for (int id = 4; id < n; ++id) {
+            const std::string who(kSpecies[static_cast<std::size_t>(id)].key);
+            CHECK_WHO(play(all_of(id), Difficulty::Difficult).outcome != Outcome::Success, who + " alone");
+            CHECK_WHO(play(lettuce_and(id), Difficulty::Difficult).outcome != Outcome::Success, who + " and a bed of lettuce");
+            CHECK_WHO(play(two_lettuce_and(id), Difficulty::Difficult).outcome != Outcome::Success, who + " and two beds of lettuce");
+            CHECK_WHO(play(potato_and(id), Difficulty::Difficult).outcome != Outcome::Success, who + " and a bed of potato");
+        }
+        CHECK(play(kLettuce1Potato3, Difficulty::Difficult).outcome == Outcome::Success);      // the winner is the winner it was
+
+        // the station, Easy and Intermediate: crops that are ready in time and carry food win, slow or thin ones do not
+        CHECK(play(all_of(kWheat), Difficulty::Easy).outcome == Outcome::Success);
+        CHECK(play(all_of(kLentil), Difficulty::Easy).outcome == Outcome::Success);
+        CHECK(play(all_of(kRice), Difficulty::Easy).outcome == Outcome::Evacuated);            // the first rice comes on day 163, the food runs out on 114
+        CHECK(play(all_of(kBeet), Difficulty::Intermediate).outcome == Outcome::Success);      // quick and with food in it: a bridge and a staple in one
+        CHECK(play(lettuce_and(kKale), Difficulty::Intermediate).outcome == Outcome::Success);
+        CHECK(play(all_of(kLentil), Difficulty::Intermediate).outcome == Outcome::EvacuatedWithLosses);
+        CHECK(play(all_of(kWheat), Difficulty::Intermediate).outcome == Outcome::EvacuatedWithLosses);   // grain takes 105 days under the station's LEDs
+
+        // Calories alone decide whether the colony makes it, so a varied diet is no help in surviving: a bed each of lettuce, potato,
+        // wheat and soybean feeds the Easy colony, and fails the two harder ones that lettuce and potato together win. What a varied diet
+        // does is score (the diet block above, and below).
+        const Sow diet = [](int bed, int) {
+            static const int crops[4] = {kLettuce, kPotato, kWheat, kSoybean};
+            return crops[bed];
+        };
+        const Played diet_easy = play(diet, Difficulty::Easy);
+        CHECK(diet_easy.outcome == Outcome::Success);
+        CHECK(play(diet, Difficulty::Intermediate).outcome != Outcome::Success);
+        CHECK(play(diet, Difficulty::Difficult).outcome != Outcome::Success);
+
+        // The diet as a way to score, on the Easy colony. Lettuce alone is one food group and no protein, potato alone one group and a
+        // starchy 26.6 g per 1,000 kcal, wheat alone one group and plenty of protein; a bed each of the four has four of the five groups
+        // (no fruit) and over the protein target: its bonus beats every farm of one crop, though it grew less food than the potato farm.
+        const Played lettuce_only = play(kAllLettuce, Difficulty::Easy);
+        const Played potato_only = play(kAllPotato, Difficulty::Easy);
+        const Played wheat_only = play(all_of(kWheat), Difficulty::Easy);
+        CHECK(lettuce_only.groups == 1 && lettuce_only.protein == 0.0);
+        CHECK(potato_only.groups == 1);
+        CHECK_NEAR(potato_only.protein, 1000.0 * 20.5 / 770.0, 1e-9);
+        CHECK(wheat_only.groups == 1);
+        CHECK_NEAR(wheat_only.protein, 1000.0 * 154.0 / 3290.0, 1e-9);
+        CHECK(diet_easy.groups == 4 && diet_easy.protein >= kProteinTargetG);
+        const auto bonus = [](const Played& p) { return p.parts.balance + p.parts.protein; };
+        CHECK(bonus(diet_easy) > bonus(lettuce_only) && bonus(diet_easy) > bonus(potato_only) && bonus(diet_easy) > bonus(wheat_only));
+        CHECK(potato_only.parts.food > diet_easy.parts.food);        // (the diet farm has less food: the bonus is only part of the score)
+
+        // A farm that leans on the potato for the calories (three beds) and has a mixed bed beside it (lettuce, tomato, wheat, lentils: two
+        // slots each) wins Difficult as the plain lettuce and potato farm does, and scores more for it; on Easy it beats the plain potato farm.
+        // That is what the diet is for: the farm that grows a little of everything, and keeps the potato for the calories, does best.
+        const SlotSow potato_and_a_mixed_bed = [](int bed, int slot, int) {
+            static const int mixed[8] = {kLettuce, kLettuce, kTomato, kTomato, kWheat, kWheat, kLentil, kLentil};
+            return bed > 0 ? kPotato : mixed[slot];
+        };
+        const Played hard_plain = play(kLettuce1Potato3, Difficulty::Difficult);
+        const Played hard_mixed = play(potato_and_a_mixed_bed, Difficulty::Difficult);
+        CHECK(hard_plain.outcome == Outcome::Success && hard_mixed.outcome == Outcome::Success);
+        CHECK(hard_mixed.parts.balance > hard_plain.parts.balance && hard_mixed.parts.protein > hard_plain.parts.protein);
+        CHECK(hard_mixed.score > hard_plain.score);
+        const Played easy_mixed = play(potato_and_a_mixed_bed, Difficulty::Easy);
+        CHECK(easy_mixed.outcome == Outcome::Success && easy_mixed.score > potato_only.score);
+
+        // the Mars dome (the sun, the cool swing, dust storms, the dome's colony tuning): doing nothing fails as it did, lettuce alone
+        // feeds the Intermediate colony, the potato mixes win Difficult, and no new crop wins Difficult alone
+        const Played dome_none_easy = play_dome(kNothing, Difficulty::Easy);
+        CHECK(dome_none_easy.outcome == Outcome::Evacuated && dome_none_easy.survivors == 4);
+        CHECK_NEAR(dome_none_easy.day, 114.0, 0.05);
+        const Played dome_none_mid = play_dome(kNothing, Difficulty::Intermediate);
+        CHECK(dome_none_mid.outcome == Outcome::EvacuatedWithLosses);
+        CHECK_NEAR(dome_none_mid.day, 106.0, 0.05);                                           // 60 x 1.6 days of food and 10 of grace
+        const Played dome_none_hard = play_dome(kNothing, Difficulty::Difficult);
+        CHECK(dome_none_hard.outcome == Outcome::Extinct);
+        CHECK_NEAR(dome_none_hard.day, 159.0, 0.05);                                          // 95 x 1.6 days of food and 7 of grace
+        CHECK(play_dome(kAllLettuce, Difficulty::Intermediate).outcome == Outcome::Success);
+        CHECK(play_dome(kAllLettuce, Difficulty::Difficult).outcome == Outcome::Extinct);
+        CHECK(play_dome(kLettuce1Potato3, Difficulty::Difficult).outcome == Outcome::Success);
+        CHECK(play_dome(kLettuce2Potato2, Difficulty::Difficult).outcome == Outcome::Success);
+        for (int id = 0; id < n; ++id) {
+            const std::string who(kSpecies[static_cast<std::size_t>(id)].key);
+            CHECK_WHO(play_dome(all_of(id), Difficulty::Difficult).outcome != Outcome::Success, who + " alone in the dome");
+        }
     }
 }

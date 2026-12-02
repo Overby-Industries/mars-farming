@@ -429,7 +429,7 @@ func advice(ignore := false) -> Dictionary:
 	# 6. the scene's own notes (a dust storm, the power budget)
 	if scene.has_method("voice_notes"):
 		for note in scene.voice_notes():
-			if _due(note["key"], REPEAT_S, ignore):
+			if _due(note["key"], float(note.get("every", REPEAT_S)), ignore):
 				return note
 	# 7. news: a crop sprouted, flowered or set fruit
 	while not _news.is_empty():

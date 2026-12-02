@@ -62,7 +62,10 @@ inline const ColonyRules& colony_rules(Difficulty d) { return kColonyRules[stati
 // Design values for the score (see Colony::score).
 inline constexpr double kPointsPerDay = 3.0;             // each day the colony has lasted
 inline constexpr double kPointsPerKcal = 0.5;            // each kcal the farm has grown
-inline constexpr double kPointsPerCrop = 150.0;          // each different crop harvested at least once
+inline constexpr double kPointsPerCrop = 150.0;          // each different crop harvested at least once, up to kMaxVarietyCrops of them
+// With twenty-nine crops to try, the variety points must not outgrow the rest of the score: the first eight different crops count
+// (a varied diet), so the most variety is worth 1,200 points (the first four, as before, are worth 600).
+inline constexpr int kMaxVarietyCrops = 8;
 inline constexpr double kPointsPerReserveDay = 10.0;     // each day of food in store, up to kReserveBonusCapDays
 inline constexpr double kReserveBonusCapDays = 60.0;
 inline constexpr double kPointsPerPlantLost = 40.0;      // taken off for each plant that died
@@ -71,6 +74,35 @@ inline constexpr double kSuccessBonus = 1000.0;
 // However large a game makes the starting reserve, the food still has to run out this many days before the goal: a colony
 // that grows nothing must always fail.
 inline constexpr double kMinFailureMarginDays = 6.0;
+
+// ---- the diet ------------------------------------------------------------------------------------------------------
+// Calories keep a colony alive, so they alone decide whether it makes it. But people cannot live on lettuce and potatoes alone, and
+// the SCORE reads what the farm has grown as a diet: how it is spread over the five food groups of species.hpp (greens, roots, fruit
+// and vegetables, grains and seeds, beans, peas and lentils) and how much protein it carries. Nothing here changes whether the
+// colony makes it, or for how long it lasts: a good diet makes the food it grew worth more. The bonus is a share of the food points,
+// so it is as big as the farm is (a few kilos of one of each crop are worth next to nothing, a settlement's harvest a great deal)
+// and means the same on every difficulty.
+//   BALANCE  Each food group counts as far as it makes its kGroupShare of the ENERGY the farm has grown (all of it at that share or
+//            more, a proportional part below), and the bonus is kDietBalanceBonus of the food points times the groups' average.
+//            The shares add up to one half, a plate with the other half free, so a farm may lean on the crop that feeds it best.
+//   PROTEIN  The protein the farm has grown, in grams per 1,000 kcal of everything it has grown, counts for nothing at kProteinFloorG
+//            and for all of it at kProteinTargetG, in a straight line between, and the bonus is kDietProteinBonus of the food points
+//            times that. A person needs about 23 g per 1,000 kcal, a typical diet carries 35 to 40 (the accepted range is 10 to 35% of
+//            the energy, which is 25 to 87 g), and plant food is a little less digestible: the floor is a diet of starch (rice 21, sweet
+//            potato 18), the target one with beans or grain in it.
+//            Only the crops that carry energy count, those of kProteinMinKcalPerKg (0.6 kcal per gram, the usual line for the very low
+//            energy foods) or more: the potato, the pea and all the dry grains, pulses and seeds. Leafy greens, watery fruit, radish,
+//            carrot and beet do hold protein for their energy (lettuce 91 g per 1,000 kcal, more than any bean but the soybean), but
+//            they are mostly water and nobody can eat the kilos of them it would take: a farm of lettuce is no source of protein, and
+//            the salad only dilutes the rest.
+// The colony scores what the farm GREW (as the food points do), not what it ate: the store it starts with is of no particular food.
+inline constexpr double kDietBalanceBonus = 0.30;      // of the food points, for five groups in their shares ...
+inline constexpr double kDietProteinBonus = 0.10;      // ... and for enough protein: a whole diet makes the food worth 40% more
+inline constexpr std::array<double, 5> kGroupShare = {0.05, 0.10, 0.05, 0.20, 0.10};   // Greens, Roots, Fruits, Grains, Legumes (the order of Group)
+static_assert(kGroupShare.size() == kGroups.size(), "a share for every food group");
+inline constexpr double kProteinFloorG = 15.0;
+inline constexpr double kProteinTargetG = 30.0;
+inline constexpr double kProteinMinKcalPerKg = 600.0;
 
 // ---- growth and expansion ----------------------------------------------------------------------------------------
 // A greenhouse or a dome (a "unit") houses kHousingFactor starting crews. Two things follow from the food:
@@ -98,6 +130,8 @@ struct ScoreBreakdown {
     double days = 0.0;
     double food = 0.0;
     double variety = 0.0;
+    double balance = 0.0;    // the diet: food groups in proportion
+    double protein = 0.0;    // the diet: enough protein
     double reserve = 0.0;
     double lost = 0.0;       // a deduction, positive here
     double hunger = 0.0;     // a deduction, positive here
@@ -157,6 +191,8 @@ public:
         const double kcal = kg * s->kcal_per_kg;
         stock_kcal_ += kcal;
         harvested_kcal_ += kcal;
+        group_kcal_[static_cast<std::size_t>(s->group)] += kcal;
+        if (counts_for_protein(*s)) protein_g_ += kg * s->protein_g_per_kg;
         harvest_bins_[bin_] += kcal;
         crops_.set(static_cast<std::size_t>(species_id));
     }
@@ -251,6 +287,34 @@ public:
     double eaten_kcal() const { return eaten_kcal_; }
     int crops_grown() const { return static_cast<int>(crops_.count()); }
     int plants_lost() const { return plants_lost_; }
+
+    // ---- the diet: what the farm has grown, as a menu (see the design values above) --------
+    double group_kcal(Group g) const { return group_kcal_[static_cast<std::size_t>(g)]; }
+    // The group's part of the energy the farm has grown: 0 to 1.
+    double group_share(Group g) const { return harvested_kcal_ > 0.0 ? group_kcal(g) / harvested_kcal_ : 0.0; }
+    // How much of its kGroupShare the group makes: 0 to 1.
+    double group_credit(Group g) const { return std::min(1.0, group_share(g) / kGroupShare[static_cast<std::size_t>(g)]); }
+    // How many of the five groups make their whole share.
+    int groups_met() const {
+        int n = 0;
+        for (std::size_t g = 0; g < kGroupShare.size(); ++g) {
+            if (group_credit(static_cast<Group>(g)) >= 1.0 - 1e-9) ++n;
+        }
+        return n;
+    }
+    // Does this crop's protein count towards the diet? (Only the crops that carry energy: see the design values above.)
+    static bool counts_for_protein(const Species& s) { return s.kcal_per_kg >= kProteinMinKcalPerKg; }
+    double protein_g() const { return protein_g_; }                          // the protein of the crops that count, in grams
+    // That protein, in grams per 1,000 kcal of everything the farm has grown (0 before anything has been grown).
+    double protein_per_1000_kcal() const { return harvested_kcal_ > 0.0 ? 1000.0 * protein_g_ / harvested_kcal_ : 0.0; }
+    // Where that stands between kProteinFloorG and kProteinTargetG: 0 to 1.
+    double protein_credit() const { return std::clamp((protein_per_1000_kcal() - kProteinFloorG) / (kProteinTargetG - kProteinFloorG), 0.0, 1.0); }
+    // How well the five food groups make their shares, on average: 0 to 1.
+    double plate_credit() const {
+        double sum = 0.0;
+        for (std::size_t g = 0; g < kGroupShare.size(); ++g) sum += group_credit(static_cast<Group>(g));
+        return sum / static_cast<double>(kGroupShare.size());
+    }
     // People who are alive and well at the end: all of them after a success or a full evacuation, a share after a partial
     // one, none when extinct. While the colony is running it is the whole population.
     int survivors() const {
@@ -267,7 +331,9 @@ public:
         if (!started_) return b;
         b.days = kPointsPerDay * day();
         b.food = kPointsPerKcal * harvested_kcal_;
-        b.variety = kPointsPerCrop * crops_grown();
+        b.variety = kPointsPerCrop * std::min(crops_grown(), kMaxVarietyCrops);
+        b.balance = kDietBalanceBonus * b.food * plate_credit();      // a good diet makes the food worth more
+        b.protein = kDietProteinBonus * b.food * protein_credit();
         b.reserve = kPointsPerReserveDay * std::min(reserve_days(), kReserveBonusCapDays);
         b.lost = kPointsPerPlantLost * plants_lost_;
         b.hunger = kPointsPerHungryDay * hungry_days_total();
@@ -275,7 +341,7 @@ public:
         b.expansion = kPointsPerNewUnit * (units_ - 1);
         b.bonus = (outcome_ == Outcome::Success || outcome_ == Outcome::Terraformed || established_ ? kSuccessBonus : 0.0) + (outcome_ == Outcome::Terraformed ? kTerraformBonus : 0.0);
         b.multiplier = rules().score_multiplier;
-        const double sum = b.days + b.food + b.variety + b.reserve + b.growth + b.expansion + b.bonus - b.lost - b.hunger;
+        const double sum = b.days + b.food + b.variety + b.balance + b.protein + b.reserve + b.growth + b.expansion + b.bonus - b.lost - b.hunger;
         b.total = std::max(0L, std::lround(sum * b.multiplier));
         return b;
     }
@@ -293,6 +359,8 @@ private:
     double hungry_total_h_ = 0.0;
     double harvested_kcal_ = 0.0;
     double eaten_kcal_ = 0.0;
+    double group_kcal_[kGroupShare.size()] = {};   // what the farm has grown, per food group (kcal)
+    double protein_g_ = 0.0;                       // the protein in everything the farm has grown (g)
     int plants_lost_ = 0;
     std::bitset<kSpecies.size()> crops_;
     bool growth_enabled_ = true;

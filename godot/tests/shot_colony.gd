@@ -4,7 +4,8 @@ extends SceneTree
 #
 #   Godot --path godot --resolution 1600x900 --position -3000,-3000 -s res://tests/shot_colony.gd -- <name> <moment>
 #
-# moment: picker, bar (a colony in play, forty days in), ending (a failed Difficult colony), success (an Easy colony kept fed), board.
+# moment: picker, bar (a colony in play, forty days in), ending (a failed Difficult colony), success (an Easy colony kept fed), board,
+# menu (an Easy colony fed by lettuce, potatoes, peas and wheat: its ending lists what the diet earned).
 # Saves godot/shots/<name>.png (git-ignored); a name ending in .jpg is saved as a small JPEG. The leaderboard and the preferences are
 # scratch files with made-up names, so nothing of the player's is read or written.
 
@@ -78,6 +79,34 @@ func _run() -> void:
 							scene.bay.plant(b, s, "lettuce")
 				Driver.advance(scene, 24.0, false)
 				day += 1
+			scene._refresh_all()
+		"menu":
+			# an Easy colony fed by a farm with a menu (lettuce, potatoes, peas and wheat, no fruit), looked after once a day and run to its
+			# ending, which lists what the diet earned and says what would have scored more
+			ui.choose(0, false)
+			scene.set_speed(0.0)
+			var menu := ["lettuce", "potato", "pea", "wheat"]
+			for b in 4:
+				Driver.sow_bed(scene, b, menu[b])
+			scene.bay.set_setting("auto_irrigate", true)
+			var day := 0
+			while day < 400 and ui.phase != "ending":
+				for b in 4:
+					if float(scene.bay.get_bed_info(b)["nutrient"]) < 0.5:
+						scene.bay.feed(b, 1.0)
+					for s in 8:
+						var p: Dictionary = scene.bay.get_plant(b, s)
+						if not p["empty"] and p["ready"]:
+							scene.bay.harvest(b, s)
+						if scene.bay.get_plant(b, s)["empty"] or scene.bay.get_plant(b, s)["stage"] == FarmBay.STAGE_DEAD:
+							scene.bay.remove(b, s)
+							scene.bay.plant(b, s, menu[b])
+				Driver.advance(scene, 24.0, false)
+				day += 1
+			if ui.phase == "ending" and bool(scene.bay.get_colony()["running"]):      # (a game that goes on after the goal asks to finish the run)
+				ui.finish_here()
+				for i in 4:
+					await process_frame
 			scene._refresh_all()
 		"board":
 			ui.choose(1, false)

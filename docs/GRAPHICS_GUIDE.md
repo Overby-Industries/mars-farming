@@ -36,7 +36,7 @@ Keys common to every shape: `shape`, `name`, `model`, `model_scale`, `albedo_col
 | `planter_tray` | The regolith bed. `size` (default 1.2 x 0.22 x 0.6 m), `wall`, `rows`, `cols`, `soil_color`, `soil_skin`, `accent_color`, `base_color`. Origin at the middle of the bottom. `get_slot_positions(recipe)` returns the planting spots, row-major, on the soil |
 | `grow_light` | The LED bar. `length` (1.2 m). Origin at the mount, hangs down. Its LED material is in the node's `led_material` metadata: set `emission_energy_multiplier` to dim or switch it |
 | `tank` | The ice-melt tank. `radius`, `height`, `dome`. Origin at the middle of the bottom |
-| `plant` | `species` (`lettuce`, `radish`, `tomato`, `potato`), `progress` 0..1, `stage` (the `FarmBay.STAGE_*` constants), `health` 0..1, `seed`, `scale`. Origin on the soil. The same inputs always give the same plant |
+| `plant` | `species` (a crop's `key` from `FarmBay.get_species_list()`: `lettuce`, `radish`, `tomato`, `potato`, `lentil`, `wheat`, `carrot` and 22 more), `progress` 0..1, `stage` (the `FarmBay.STAGE_*` constants), `health` 0..1, `seed`, `scale`. Origin on the soil. The same inputs always give the same plant |
 
 With no colours given, the shapes use the Mars palette above. A plant is rebuilt when its stage changes or its
 progress moves by about 2%; the dome script shows the pattern (`_refresh_slot`). The heaviest plant is a few
@@ -206,10 +206,13 @@ that colour a site by its state. Mars's:
 
 ## Adding a crop
 
-1. Add a row to `kSpecies` in `core/species.hpp` (the tests check the table is well formed).
-2. Add a colour case in `palette_for()` and, if it needs a new growth form, a function in
-   `src/plant_meshes.cpp` (all in that file).
-3. Rebuild. The crop appears in the dome's crop list automatically.
+1. Add a row to `kSpecies` in `core/species.hpp`, at the end of the table (a crop's id is kept in saves), with its `Kind` and its `Group`
+   (the tests check the table is well formed and that the crop grows in both greenhouses).
+2. Add a colour case in `palette_for()` and a drawing: a function in `src/plant_meshes.cpp` and a `case` for its id in `build_plant`
+   (a crop with no drawing of its own is drawn as a bush).
+3. Rebuild. The crop appears in the dome's crop picker, under its group, automatically. `godot/tests/shot_crops.gd` photographs it at
+   every stage. The browser editions draw the plants with a TypeScript port (`src/scene/plants/cropRecipes.ts` in each web repository), which
+   must be given the same function, and its test fixture made again.
 
 ## One gotcha
 

@@ -1,7 +1,8 @@
 extends SceneTree
 # The colony on screen, in the game the project starts with: the difficulty picker, the bar along the top, what the crew says as the food
-# runs low and out, the four endings, the score and the leaderboard, and the choice of a male or a female crew voice. The core's rules and
-# score are tested in tests/test_colony.cpp; this checks what the player sees and does. The same file is used by both farming games.
+# runs low and out, the four endings, the score (and the diet it rewards) and the leaderboard, and the choice of a male or a female crew
+# voice. The core's rules and score are tested in tests/test_colony.cpp; this checks what the player sees and does. The same file is used
+# by both farming games.
 #
 #   Godot --headless --path godot -s res://tests/colony_ui_test.gd
 #
@@ -50,6 +51,22 @@ func texts_of(node: Node) -> String:
 	for c in node.get_children():
 		out += texts_of(c)
 	return out
+
+# One day on a farm that is looked after: feed a bed that runs short, harvest what is ripe and (with `resow`) sow it again; bed b takes
+# crops[b].
+func farm_day(scene: Node3D, crops: Array, resow := true) -> void:
+	var bay: FarmBay = scene.bay
+	for b in bay.get_bed_count():
+		if float(bay.get_bed_info(b)["nutrient"]) < 0.5:
+			bay.feed(b, 1.0)
+		for s in int(bay.get_bed_info(b)["slots"]):
+			var p: Dictionary = bay.get_plant(b, s)
+			if not p["empty"] and p["ready"]:
+				bay.harvest(b, s)
+			if resow and (bay.get_plant(b, s)["empty"] or bay.get_plant(b, s)["stage"] == FarmBay.STAGE_DEAD):
+				bay.remove(b, s)
+				bay.plant(b, s, crops[b % crops.size()])
+	Driver.advance(scene, 24.0, false)
 
 # Let days pass until the colony is decided (or `limit` days), a day at a time. Returns the days it took.
 func run_to_the_end(scene: Node3D, limit := 500) -> int:
@@ -127,6 +144,17 @@ func _run() -> void:
 		kcal[sp["key"]] = sp["kcal_per_kg"]
 	check(kcal.get("lettuce") == 150.0 and kcal.get("potato") == 770.0, "every crop has food energy (%s)" % str(kcal))
 	check(FarmBay.get_difficulty_rules(0)["name"] == "Easy" and FarmBay.get_difficulty_rules(2)["evacuation_share"] == 0.0 and FarmBay.get_difficulty_rules(1)["crew"] == 8, "the three rules can be read")
+	var protein := {}
+	for sp in scene.bay.get_species_list():
+		protein[sp["key"]] = sp["protein_g_per_kg"]
+	check(protein.get("lettuce") == 13.6 and protein.get("potato") == 20.5 and protein.get("soybean") == 364.9 and protein.size() == scene.bay.get_species_list().size(), "every crop has protein too (soybean %s g a kilo)" % str(protein.get("soybean")))
+	var diet_rules: Dictionary = FarmBay.get_diet_rules()
+	var asked := 0.0
+	for g in FarmBay.get_group_list():
+		asked += float(diet_rules["group_share"][g["key"]])
+	check(is_equal_approx(diet_rules["balance_bonus"], 0.3) and is_equal_approx(diet_rules["protein_bonus"], 0.1) and diet_rules["protein_floor"] == 15.0 and diet_rules["protein_target"] == 30.0, "the diet's rules can be read")
+	check(diet_rules["variety_max_crops"] == 8 and diet_rules["points_per_crop"] == 150.0 and diet_rules["protein_min_kcal_per_kg"] == 600.0, "with how many crops count for variety (%d), and which are too watery to count for protein" % int(diet_rules["variety_max_crops"]))
+	check(diet_rules["group_share"].size() == 5 and is_equal_approx(asked, 0.5) and is_equal_approx(diet_rules["group_share"]["grains"], 0.2), "the five food groups are asked for half the energy between them (%.2f)" % asked)
 
 	# ---- a sandbox until a colony is started ----
 	var ui = scene.colony_ui
@@ -192,6 +220,9 @@ func _run() -> void:
 	check(ui._mode_label.text.contains("Day 4 / 200"), "three days on it is day 4: %s" % ui._mode_label.text)
 	check(ui._food_value.text == "%d days" % int(ceilf(c["reserve_days"])), "the food in store is in days: %s" % ui._food_value.text)
 	check(ui._score_label.text.begins_with("Score ") and c["score"] > 0, "the score is shown: %s" % ui._score_label.text)
+	check(ui._score_label.mouse_filter == Control.MOUSE_FILTER_PASS and ui._score_label.tooltip_text.begins_with("Nothing harvested yet"), "hovering over it says what the diet is worth, before anything is harvested")
+	check(c["groups_met"] == 0 and c["plate_credit"] == 0.0 and c["protein_credit"] == 0.0 and c["score_parts"]["balance"] == 0.0 and c["score_parts"]["protein"] == 0.0, "and it is worth nothing yet")
+	check(ui.diet_tip(c) == "" and ui._diet_note(c).is_empty(), "so there is no tip and the crew has nothing to say about it")
 	check(ui._food_fill.bg_color == Color("7bd35a"), "the food bar is green while there is plenty")
 
 	# ---- the food runs low, then out: the crew says so ----
@@ -222,6 +253,7 @@ func _run() -> void:
 	check(scene.voice.lines[scene.voice.lines.size() - 1]["key"] == "colony_end" and str(scene.voice.lines[scene.voice.lines.size() - 1]["text"]).contains("evacuated"), "and the crew says it too")
 	check(ui._ending_box.find_child("Total", true, false) != null and (ui._ending_box.find_child("Total", true, false) as Label).text.begins_with("SCORE"), "with the score")
 	check(ending_text.contains("Hungry days") and ending_text.contains("Days lasted"), "and what it is made of")
+	check(ending_text.contains("Balanced menu (0 of 5 food groups)") and ending_text.contains("Protein (0 g per 1,000 kcal)") and ui._ending_box.find_child("DietTip", true, false) == null, "the diet is listed even when it earned nothing, with no tip when nothing was grown")
 	await discard(scene)
 
 	# ---- an Intermediate failure: part of the crew lost ----
@@ -304,6 +336,98 @@ func _run() -> void:
 				"score": 4321, "score_parts": {"days": 261.0, "food": 800.0, "variety": 300.0, "reserve": 0.0, "lost": 80.0, "hunger": 100.0, "bonus": 0.0, "multiplier": 1.5},
 				"harvested_kcal": 1600.0, "crops_grown": 2, "reserve_days": 0.0, "plants_lost": 2, "hungry_days_total": 4.0, "outcome_name": "x"}
 		check(ui._title_text().contains(s["title"]) and ui._story_text().contains(s["story"]) and ui._voice_line().contains(s["voice"]), "ending %d: %s | %s" % [s["outcome"], ui._title_text(), ui._story_text()])
+
+	# ---- what the diet earned, on the ending: its rows, and a tip on what would have scored more ----
+	ui.result = {"outcome": FarmBay.OUTCOME_SUCCESS, "crew": 8, "survivors": 8, "population": 8, "goal_days": 120.0, "day": 120.0, "difficulty": 1, "difficulty_name": "Intermediate",
+			"score": 9000, "score_parts": {"days": 360.0, "food": 3000.0, "variety": 600.0, "balance": 788.0, "protein": 164.0, "reserve": 0.0, "lost": 0.0, "hunger": 0.0, "bonus": 0.0, "multiplier": 1.5},
+			"harvested_kcal": 6000.0, "crops_grown": 4, "reserve_days": 0.0, "plants_lost": 0, "hungry_days_total": 0.0, "outcome_name": "success",
+			"groups_met": 3, "diet_credits": {"greens": 0.4, "roots": 1.0, "fruit": 1.0, "grains": 1.0, "legumes": 0.0}, "plate_credit": 0.68,
+			"protein_per_1000_kcal": 22.4, "protein_credit": 0.49}
+	ui._show_ending()
+	var shown := texts_of(ui._ending)
+	check(shown.contains("Crops grown (4 of 8)") and shown.contains("+600"), "the ending counts the crops out of the eight that score")
+	check(shown.contains("Balanced menu (3 of 5 food groups)") and shown.contains("+788") and shown.contains("Protein (22 g per 1,000 kcal)") and shown.contains("+164"), "and lists what the balance and the protein earned")
+	var tip_label := ui._ending_box.find_child("DietTip", true, false) as Label
+	check(tip_label != null and tip_label.text == "More greens and legumes would have scored more. So would more protein: beans, peas, lentils, grains and potatoes carry it.", "with a tip on what would have scored more: %s" % (tip_label.text if tip_label != null else "(none)"))
+	ui.result["diet_credits"] = {"greens": 1.0, "roots": 1.0, "fruit": 0.6, "grains": 1.0, "legumes": 1.0}
+	ui.result["protein_credit"] = 1.0
+	check(ui.diet_tip(ui.result) == "More fruit would have scored more.", "one group short: %s" % ui.diet_tip(ui.result))
+	ui.result["diet_credits"] = {"greens": 1.0, "roots": 0.9, "fruit": 0.0, "grains": 0.1, "legumes": 1.0}
+	check(ui.diet_tip(ui.result) == "More roots, fruit and grains would have scored more.", "three short are listed in the order of the pickers: %s" % ui.diet_tip(ui.result))
+	ui.result["diet_credits"] = {"greens": 1.0, "roots": 1.0, "fruit": 1.0, "grains": 1.0, "legumes": 1.0}
+	check(ui.diet_tip(ui.result) == "The menu was complete: every food group in proportion, and enough protein.", "a complete menu is said to be complete")
+	ui.result["protein_credit"] = 0.2
+	check(ui.diet_tip(ui.result) == "More protein would have scored more: beans, peas, lentils, grains and potatoes carry it.", "short only of protein: %s" % ui.diet_tip(ui.result))
+	ui.result["harvested_kcal"] = 0.0
+	check(ui.diet_tip(ui.result) == "", "and no tip when nothing was grown")
+
+	# ---- the crew's remark on a lopsided menu: once there is a menu to judge, only when a group or the protein is mostly missing ----
+	var fake := {"running": true, "harvested_kcal": 600.0, "need_kcal_day": 50.0, "protein_credit": 1.0,
+			"diet_credits": {"greens": 1.0, "roots": 1.0, "fruit": 0.0, "grains": 0.2, "legumes": 1.0}}
+	var remark: Dictionary = ui._diet_note(fake)
+	check(remark.get("key", "") == "colony_diet" and remark.get("every", 0.0) == ui.DIET_NOTE_EVERY_S and str(remark.get("text", "")).contains("little or no fruit and grains. Every food group"), "the crew names the groups that are mostly missing: %s" % str(remark.get("text", "")))
+	fake["diet_credits"]["grains"] = 0.7
+	check(str(ui._diet_note(fake).get("text", "")).contains("little or no fruit. Every food group"), "a group that is more than half there is let be")
+	fake["diet_credits"]["fruit"] = 0.5
+	check(ui._diet_note(fake).is_empty(), "and with nothing mostly missing the crew says nothing")
+	fake["protein_credit"] = 0.3
+	check(str(ui._diet_note(fake).get("text", "")).contains("short on protein"), "except that the protein is short")
+	fake["harvested_kcal"] = 400.0
+	check(ui._diet_note(fake).is_empty(), "nothing before the farm has grown ten days of the crew's food: it is too soon to judge")
+	fake["harvested_kcal"] = 600.0
+	fake["running"] = false
+	check(ui._diet_note(fake).is_empty(), "and nothing once the colony is over")
+	await discard(scene)
+
+	# ---- the diet on a real farm: a bed each of lettuce and radishes and two of peas (each harvested once), so no fruit and no grains ----
+	scene = await make_scene()
+	ui = scene.colony_ui
+	ui.choose(0, false)
+	scene.set_speed(0.0)
+	var menu := ["lettuce", "radish", "pea", "pea"]
+	for b in 4:
+		Driver.sow_bed(scene, b, menu[b])
+	scene.bay.set_setting("auto_irrigate", true)
+	c = scene.bay.get_colony()
+	var farm_days := 0
+	while farm_days < 110 and c["running"] and not (c["diet_shares"]["greens"] > 0.0 and c["diet_shares"]["roots"] > 0.0 and c["diet_shares"]["legumes"] >= 0.5):
+		farm_day(scene, menu, false)
+		farm_days += 1
+		c = scene.bay.get_colony()
+	scene._refresh_all()
+	ui._refresh_bar()
+	var shares: Dictionary = c["diet_shares"]
+	var credits: Dictionary = c["diet_credits"]
+	check(c["running"] and shares["greens"] > 0.0 and shares["roots"] > 0.0 and shares["legumes"] >= 0.5, "three of the five food groups have been harvested, the peas making up half of the energy (by day %d: %s)" % [farm_days, str(shares)])
+	var total_share := 0.0
+	var mean_credit := 0.0
+	for k in shares:
+		total_share += float(shares[k])
+		mean_credit += float(credits[k]) / 5.0
+	check(shares["fruit"] == 0.0 and shares["grains"] == 0.0 and credits["fruit"] == 0.0 and credits["grains"] == 0.0 and absf(total_share - 1.0) < 1e-6, "no fruit or grains were grown, and the shares of what was grown add up to the whole (%.4f)" % total_share)
+	check(absf(float(c["plate_credit"]) - mean_credit) < 1e-9 and c["plate_credit"] <= 0.6 + 1e-9 and c["groups_met"] <= 3, "the plate is judged by the average of the groups (%.2f), and cannot be complete without them" % c["plate_credit"])
+	var parts: Dictionary = c["score_parts"]
+	check(absf(float(parts["balance"]) - float(diet_rules["balance_bonus"]) * float(parts["food"]) * float(c["plate_credit"])) < 1e-6 and parts["balance"] > 0.0, "the balance bonus is a share of the food points, in proportion to the plate (+%d)" % int(parts["balance"]))
+	var floor_g := float(diet_rules["protein_floor"])
+	var expected_credit := clampf((float(c["protein_per_1000_kcal"]) - floor_g) / (float(diet_rules["protein_target"]) - floor_g), 0.0, 1.0)
+	check(c["protein_per_1000_kcal"] > 0.0 and absf(float(c["protein_credit"]) - expected_credit) < 1e-9, "the protein is judged between the floor and the target (%.1f g per 1,000 kcal: %.2f)" % [float(c["protein_per_1000_kcal"]), float(c["protein_credit"])])
+	check(absf(float(parts["protein"]) - float(diet_rules["protein_bonus"]) * float(parts["food"]) * float(c["protein_credit"])) < 1e-6, "and the protein bonus is a share of the food points by that (+%d)" % int(parts["protein"]))
+	var sum := 0.0
+	for k in ["days", "food", "variety", "balance", "protein", "reserve", "growth", "expansion", "bonus"]:
+		sum += float(parts[k])
+	sum -= float(parts["lost"]) + float(parts["hunger"])
+	check(absi(int(c["score"]) - int(roundf(sum * float(parts["multiplier"])))) <= 1, "every part is there: they add up to the score (%d)" % int(c["score"]))
+	var tooltip: String = ui._score_label.tooltip_text
+	check(tooltip.contains("Leafy greens: ") and tooltip.contains("Fruit and vegetables: 0% (asked 5%)") and tooltip.contains("Grains and seeds: 0% (asked 20%)") and tooltip.contains("Protein: "), "hovering over the score shows the menu: %s" % tooltip.replace("\n", " | "))
+	check(ui.diet_tip(c).begins_with("More ") and ui.diet_tip(c).contains("fruit and grains"), "the tip names what is missing: %s" % ui.diet_tip(c))
+	var remarks: Array = scene.voice_notes().filter(func(n): return n["key"] == "colony_diet")
+	check(remarks.size() == 1 and str(remarks[0]["text"]).contains("little or no") and str(remarks[0]["text"]).contains("fruit and grains") and remarks[0]["every"] == ui.DIET_NOTE_EVERY_S, "and the crew remarks on it, not more than every few minutes: %s" % (str(remarks[0]["text"]) if remarks.size() > 0 else "(nothing)"))
+	ui._on_outcome(FarmBay.OUTCOME_SUCCESS)             # (the ending as the game shows it, from this colony as it stands)
+	check(ui.phase == "ending" and ui.result["score_parts"]["balance"] > 0.0 and ui.result["score_parts"]["protein"] > 0.0, "an ending of this run has the diet in its score (day %d)" % int(ui.result.get("day", 0)))
+	var real_text := texts_of(ui._ending)
+	check(real_text.contains("Balanced menu (%d of 5 food groups)" % int(ui.result["groups_met"])) and real_text.contains("+%s" % ui._n(float(ui.result["score_parts"]["balance"]))) and real_text.contains("+%s" % ui._n(float(ui.result["score_parts"]["protein"]))), "and the ending lists what it earned")
+	var real_tip := ui._ending_box.find_child("DietTip", true, false) as Label
+	check(real_tip != null and real_tip.text.contains("fruit and grains"), "with the tip: %s" % (real_tip.text if real_tip != null else "(none)"))
 	await discard(scene)
 
 	# ---- the crew's voice: male or female ----

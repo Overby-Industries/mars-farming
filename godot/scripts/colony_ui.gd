@@ -30,6 +30,10 @@ const SITUATIONS := [
 const WARN_DAYS := 20.0          # the crew warns when the food in store falls below this many days
 const START_SPEED := 4.0         # game hours per second once a colony starts
 const REFRESH_S := 0.25
+const DIET_NOTE_DAYS := 10.0     # the crew remarks on a lopsided menu once the farm has grown this many days of the crew's food ...
+const DIET_NOTE_EVERY_S := 300.0 # ... and then at most this often (real seconds): a nudge, not a nag
+const DIET_LOW := 0.5            # ... and only when a food group, or the protein, is under this share of what the score asks for
+const ALWAYS_ROWS := ["Days", "Food grown", "Balanced menu", "Protein"]    # the ending's rows that show even when they add nothing, so the player sees what counts
 
 var scene: Node
 var palette := {}
@@ -240,6 +244,7 @@ func _build_bar() -> void:
 	_air_label = _label("", 14, Color("9fd7ff"))
 	row.add_child(_air_label)
 	_score_label = _label("", 14)
+	_score_label.mouse_filter = Control.MOUSE_FILTER_PASS          # (so that it can show its tooltip: the diet the score rewards)
 	row.add_child(_score_label)
 	var buttons := HBoxContainer.new()
 	buttons.add_theme_constant_override("separation", 6)
@@ -285,6 +290,7 @@ func _refresh_bar() -> void:
 		_air_label.text = "Air %d%%" % roundi(float(air["progress"]) * 100.0)
 	if started:
 		_score_label.text = "Score %s" % _n(float(c["score"]))
+		_score_label.tooltip_text = diet_text(c)
 		_pop_seen = int(c["population"])
 		var ready: bool = bool(c["expansion_ready"])
 		if ready and not _expansion_seen and scene.has_method("open_settlement"):
@@ -551,7 +557,9 @@ func _show_ending() -> void:
 	var rows := [
 		["Days lasted (%d)" % int(result.get("day", 0.0)), parts.get("days", 0.0), 1],
 		["Food grown (%d kcal)" % int(result.get("harvested_kcal", 0.0)), parts.get("food", 0.0), 1],
-		["Crops grown (%d of 4)" % int(result.get("crops_grown", 0)), parts.get("variety", 0.0), 1],
+		["Crops grown (%d of %d)" % [int(result.get("crops_grown", 0)), int(FarmBay.get_diet_rules()["variety_max_crops"])], parts.get("variety", 0.0), 1],
+		["Balanced menu (%d of %d food groups)" % [int(result.get("groups_met", 0)), FarmBay.get_group_list().size()], parts.get("balance", 0.0), 1],
+		["Protein (%d g per 1,000 kcal)" % roundi(float(result.get("protein_per_1000_kcal", 0.0))), parts.get("protein", 0.0), 1],
 		["Colonists arrived (%d)" % int(result.get("arrivals_total", 0)), parts.get("growth", 0.0), 1],
 		["%ss built (%d)" % [_unit_noun().capitalize(), int(result.get("units", 1)) - 1], parts.get("expansion", 0.0), 1],
 		["Food left in store (%d days)" % int(result.get("reserve_days", 0.0)), parts.get("reserve", 0.0), 1],
@@ -562,13 +570,18 @@ func _show_ending() -> void:
 	]
 	for row in rows:
 		var kind: int = row[2]
-		if kind != 0 and absf(float(row[1])) < 0.5 and not (str(row[0]).begins_with("Days") or str(row[0]).begins_with("Food grown")):
+		if kind != 0 and absf(float(row[1])) < 0.5 and not _always_row(str(row[0])):
 			continue
 		grid.add_child(_label(str(row[0]), 14, _muted))
 		var v := _label(("x%s" % str(row[1])) if kind == 0 else ("%s%s" % ["-" if kind < 0 else "+", _n(float(row[1]))]), 14)
 		v.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		grid.add_child(v)
+	var tip := diet_tip(result)
+	if tip != "":
+		var tip_label := _label(tip, 13, _muted, true)
+		tip_label.name = "DietTip"
+		_ending_box.add_child(tip_label)
 	var total := _label("SCORE  %s" % _n(float(result.get("score", 0))), 24, _accent)
 	total.name = "Total"
 	_ending_box.add_child(total)
@@ -730,12 +743,83 @@ func urgent_notes() -> Array:
 		return [{"key": "colony_hunger", "text": "The crew is out of food. In %d days the colony fails. Harvest whatever is ready, and sow quick crops like lettuce." % left}]
 	return []
 
-# Worth saying when nothing is more pressing: the food in store is running low.
+# Worth saying when nothing is more pressing: the food in store is running low, or the menu is lopsided.
 func voice_notes() -> Array:
 	var c: Dictionary = _cb().get_colony()
+	var notes: Array = []
 	if c["running"] and not c["starving"] and float(c["reserve_days"]) < WARN_DAYS:
-		return [{"key": "colony_low", "text": "The food in store is down to %d days. Harvest what is ready, and keep every bed sown." % int(ceilf(float(c["reserve_days"])))}]
-	return []
+		notes.append({"key": "colony_low", "text": "The food in store is down to %d days. Harvest what is ready, and keep every bed sown." % int(ceilf(float(c["reserve_days"])))})
+	var diet := _diet_note(c)
+	if not diet.is_empty():
+		notes.append(diet)
+	return notes
+
+# ---------------------------------------------------------------------------------------------------------
+# the diet: what the farm has grown, as a menu (the score's rules are in core/colony.hpp; the numbers come through get_colony())
+# ---------------------------------------------------------------------------------------------------------
+
+func _always_row(label: String) -> bool:
+	for prefix in ALWAYS_ROWS:
+		if label.begins_with(prefix):
+			return true
+	return false
+
+# "a", "a and b", "a, b and c"
+func _list(items: Array) -> String:
+	if items.size() <= 1:
+		return "".join(items)
+	return "%s and %s" % [", ".join(items.slice(0, items.size() - 1)), items[items.size() - 1]]
+
+# The short names of the food groups (greens, roots ...) a colony's menu is under `below` of what the score asks for, in the pickers' order.
+func _short_groups(c: Dictionary, below: float) -> Array:
+	var credits: Dictionary = c.get("diet_credits", {})
+	var short: Array = []
+	for g in FarmBay.get_group_list():
+		if float(credits.get(str(g["key"]), 1.0)) < below:
+			short.append(str(g["label"]).to_lower())
+	return short
+
+# The menu for the score's tooltip: each food group's share of the energy grown, against the share the score asks for, and the protein.
+func diet_text(c: Dictionary) -> String:
+	if float(c.get("harvested_kcal", 0.0)) < 1.0:
+		return "Nothing harvested yet.\nA menu with every food group in proportion, and enough protein, adds to the score."
+	var rules: Dictionary = FarmBay.get_diet_rules()
+	var asked: Dictionary = rules["group_share"]
+	var shares: Dictionary = c.get("diet_shares", {})
+	var lines: Array = ["The menu the farm has grown (its share of the energy, and the share asked for):"]
+	for g in FarmBay.get_group_list():
+		var key := str(g["key"])
+		lines.append("%s: %d%% (asked %d%%)" % [g["name"], roundi(float(shares.get(key, 0.0)) * 100.0), roundi(float(asked.get(key, 0.0)) * 100.0)])
+	lines.append("Protein: %d g per 1,000 kcal (asked %d)" % [roundi(float(c.get("protein_per_1000_kcal", 0.0))), roundi(float(rules["protein_target"]))])
+	lines.append("Only potatoes, grains, beans, peas, lentils and seeds count towards the protein.")
+	lines.append("Each group, and the protein, adds to the score up to what is asked for.")
+	return "\n".join(lines)
+
+# What would have scored more, for the ending: the food groups the menu fell short in, and the protein.
+func diet_tip(c: Dictionary) -> String:
+	if float(c.get("harvested_kcal", 0.0)) < 1.0 or not c.has("diet_credits"):
+		return ""
+	var short := _short_groups(c, 0.999)
+	var protein_short := float(c.get("protein_credit", 1.0)) < 0.999
+	if short.is_empty() and not protein_short:
+		return "The menu was complete: every food group in proportion, and enough protein."
+	var out: Array = []
+	if not short.is_empty():
+		out.append("More %s would have scored more." % _list(short))
+	if protein_short:
+		out.append(("So would more protein" if not short.is_empty() else "More protein would have scored more") + ": beans, peas, lentils, grains and potatoes carry it.")
+	return " ".join(out)
+
+# The crew's remark on a lopsided menu, once the farm has grown enough to judge it by. {} when there is nothing to say.
+func _diet_note(c: Dictionary) -> Dictionary:
+	if not c["running"] or not c.has("diet_credits") or float(c["harvested_kcal"]) < DIET_NOTE_DAYS * float(c["need_kcal_day"]):
+		return {}
+	var short := _short_groups(c, DIET_LOW)
+	if not short.is_empty():
+		return {"key": "colony_diet", "every": DIET_NOTE_EVERY_S, "text": "Our menu is lopsided: we have grown little or no %s. Every food group in proportion, and enough protein, add to the final score." % _list(short)}
+	if float(c["protein_credit"]) < DIET_LOW:
+		return {"key": "colony_diet", "every": DIET_NOTE_EVERY_S, "text": "Our menu is short on protein. Beans, peas, lentils, grains and potatoes carry it. Enough protein adds to the final score."}
+	return {}
 
 # ---------------------------------------------------------------------------------------------------------
 # people, establishing the colony, the air

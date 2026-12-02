@@ -121,11 +121,8 @@ func _process(delta: float) -> void:
 func _choose_crop() -> void:
 	farm.crop_key = Driver.fastest_crop(farm)
 	var picker = farm.get("_crop_picker")
-	if picker is OptionButton:
-		var list: Array = farm.bay.get_species_list()
-		for i in list.size():
-			if list[i]["key"] == farm.crop_key:
-				(picker as OptionButton).select(i)
+	if picker != null and picker.has_method("select_key"):
+		picker.select_key(farm.crop_key)
 
 # The crop in plain words ("radish": the species key, not the cultivar's long name).
 func _crop_name() -> String:

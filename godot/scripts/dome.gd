@@ -52,6 +52,7 @@ const ASTRONAUT_YAW_DEG := -12.0          # 0 faces down the dome, away from the
 const SlotButtons = preload("res://scripts/slot_buttons.gd")
 const CrewVoice = preload("res://scripts/crew_voice.gd")
 const ColonyUI = preload("res://scripts/colony_ui.gd")
+const CropPicker = preload("res://scripts/crop_picker.gd")
 const Settlement = preload("res://scripts/settlement.gd")
 const Weather = preload("res://scripts/weather.gd")
 const SETTLEMENT_SCENE := "res://scenes/settlement.tscn"      # the overview of the domes and the sites for new ones (scripts/settlement_view.gd)
@@ -141,7 +142,7 @@ var _sel_title: Label
 var _sel_info: Label
 var _sel_progress: ProgressBar
 var _sel_health: ProgressBar
-var _crop_picker: OptionButton
+var _crop_picker: Control                  # a CropPicker: the group, then the crop (scripts/crop_picker.gd)
 var _plant_btn: Button
 var _sow_btn: Button
 var _water_btn: Button
@@ -610,11 +611,9 @@ func _build_hud() -> void:
 	_sel_progress = _bar(rbox, Color("8bd35a"))
 	_label(rbox, "Health", 12, Color(0.85, 0.78, 0.7))
 	_sel_health = _bar(rbox, Color("e8a33d"))
-	_crop_picker = OptionButton.new()
-	for sp in _species:
-		_crop_picker.add_item("%s (%d days)" % [sp["name"], int(sp["days_to_mature"])])
-	_crop_picker.select(3)   # potato: the Martian staple
-	_crop_picker.item_selected.connect(func(i): crop_key = _species[i]["key"])
+	_crop_picker = CropPicker.new()
+	_crop_picker.setup(_species, FarmBay.get_group_list(), crop_key)   # starts on the Martian staple, potato (crop_key above)
+	_crop_picker.crop_selected.connect(func(k): crop_key = k)
 	rbox.add_child(_crop_picker)
 	_plant_btn = _button(rbox, "Sow this slot", action_plant)
 	_sow_btn = _button(rbox, "Sow the whole bed", func(): action_sow_bed())

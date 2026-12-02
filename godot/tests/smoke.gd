@@ -91,7 +91,17 @@ func _initialize() -> void:
 	var lister := FarmBay.new()
 	var species := lister.get_species_list()
 	lister.free()
-	check(species.size() == 4, "four species")
+	check(species.size() == 29, "twenty-nine species (%d)" % species.size())
+	var group_keys: Array = []
+	for g in FarmBay.get_group_list():
+		group_keys.append(g["key"])
+	check(group_keys == ["greens", "roots", "fruit", "grains", "legumes"], "five crop groups: %s" % str(group_keys))
+	var per_group := {}
+	for sp in species:
+		check(group_keys.has(sp["group"]), "%s belongs to a known group (%s)" % [sp["key"], sp["group"]])
+		per_group[sp["group"]] = int(per_group.get(sp["group"], 0)) + 1
+	for k in group_keys:
+		check(int(per_group.get(k, 0)) >= 4, "the %s group has several crops (%d)" % [k, int(per_group.get(k, 0))])
 	var stage_ids := [FarmBay.STAGE_SEED, FarmBay.STAGE_SPROUT, FarmBay.STAGE_VEGETATIVE, FarmBay.STAGE_FLOWERING,
 			FarmBay.STAGE_FRUITING, FarmBay.STAGE_READY, FarmBay.STAGE_OVERRIPE, FarmBay.STAGE_DEAD]
 	var progress_for := {FarmBay.STAGE_SEED: 0.03, FarmBay.STAGE_SPROUT: 0.15, FarmBay.STAGE_VEGETATIVE: 0.4,
@@ -111,8 +121,9 @@ func _initialize() -> void:
 			plant.free()
 	check(max_tris > 0 and max_tris < 6000, "the heaviest plant is %d triangles (budget 6000)" % max_tris)
 
-	# a plant grows: bigger at higher progress
-	for key in ["tomato", "potato", "radish", "lettuce"]:
+	# a plant grows: bigger at higher progress (every crop of the table)
+	for sp in species:
+		var key: String = sp["key"]
 		var sizes: Array[float] = []
 		for prog in [0.2, 0.5, 1.0]:
 			var stage_for := FarmBay.STAGE_VEGETATIVE if prog < 1.0 else FarmBay.STAGE_READY
@@ -120,7 +131,18 @@ func _initialize() -> void:
 			var s := aabb_of(n).size
 			sizes.append(s.x * s.y * s.z)
 			n.free()
-		check(sizes[0] < sizes[1] and sizes[1] < sizes[2], "%s grows with progress: %s" % [key, str(sizes)])
+		check(sizes[0] < sizes[1] and sizes[0] < sizes[2], "%s grows with progress: %s" % [key, str(sizes)])
+
+	# every crop has a look of its own: no two crops draw the same ready plant (the same seed, so only the recipe differs)
+	var looks := {}
+	for sp in species:
+		var n: Node3D = sb.build_node({"shape": "plant", "species": sp["key"], "progress": 1.0, "stage": FarmBay.STAGE_READY, "health": 1.0, "seed": 9})
+		var arrays: Array = mesh_of(n).surface_get_arrays(0)
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var fingerprint := "%d/%s/%s" % [verts.size(), str(aabb_of(n).size.snapped(Vector3(0.0005, 0.0005, 0.0005))), str(first_vertices(n, 9))]
+		check(not looks.has(fingerprint), "%s does not look like %s" % [sp["key"], str(looks.get(fingerprint, ""))])
+		looks[fingerprint] = sp["key"]
+		n.free()
 
 	# the same seed gives the same plant; another seed gives another
 	var a: Node3D = sb.build_node({"shape": "plant", "species": "tomato", "progress": 0.9, "stage": FarmBay.STAGE_FRUITING, "seed": 11})
